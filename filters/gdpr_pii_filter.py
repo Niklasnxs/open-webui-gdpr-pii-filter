@@ -20,10 +20,11 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter, OrderedDict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Set, Tuple
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 logger = logging.getLogger("open_webui_gdpr_pii_filter")
 
@@ -32,7 +33,7 @@ logger = logging.getLogger("open_webui_gdpr_pii_filter")
 # ---------------------------------------------------------------------------
 
 # Official ISO 13616 IBAN lengths for common European / SEPA countries
-IBAN_COUNTRY_LENGTHS: Dict[str, int] = {
+IBAN_COUNTRY_LENGTHS: dict[str, int] = {
     "AL": 28,
     "AD": 24,
     "AT": 20,
@@ -121,7 +122,7 @@ URL_PATTERN = re.compile(
 )
 
 # Common API keys, tokens, and credentials
-SECRETS_PATTERNS: Tuple[re.Pattern[str], ...] = (
+SECRETS_PATTERNS: tuple[re.Pattern[str], ...] = (
     # OpenAI / Anthropic / Stripe style keys
     re.compile(r"\bsk-(?:proj-|ant-api\d{2}-|live-|test-)?[A-Za-z0-9_-]{20,}\b"),
     # GitHub tokens
@@ -194,7 +195,7 @@ INSURANCE_POLICY_PATTERN = re.compile(
 )
 
 # DACH Vehicle License Plates (DE, AT, CH)
-NON_PLATE_PREFIXES: Set[str] = {
+NON_PLATE_PREFIXES: set[str] = {
     "DIN", "ISO", "RFC", "UTF", "TCP", "UDP", "API", "SDK", "URL", "CPU",
     "GPU", "RAM", "SQL", "SSH", "TLS", "SSL", "JWT", "PDF", "CSV", "XML",
     "PNG", "JPG", "SVG", "ZIP", "EXE", "DLL", "AWS", "GCP", "DNS", "VPN",
@@ -202,7 +203,7 @@ NON_PLATE_PREFIXES: Set[str] = {
     "CWE",
 }
 
-AUSTRIAN_PLATE_DISTRICTS: Set[str] = {
+AUSTRIAN_PLATE_DISTRICTS: set[str] = {
     "W", "G", "L", "S", "I", "K", "P", "E", "B",
     "AM", "BA", "BB", "BD", "BG", "BH", "BL", "BM", "BN", "BP", "BR", "BZ",
     "DL", "DO", "EF", "EU", "FB", "FE", "FF", "FK", "FR", "FV", "FW", "GB",
@@ -249,12 +250,12 @@ VIN_CONTEXT_PATTERN = re.compile(
 
 VIN_STANDALONE_PATTERN = re.compile(r"\b[A-HJ-NPR-Z0-9]{17}\b")
 
-VIN_TRANSLITERATION: Dict[str, int] = {
+VIN_TRANSLITERATION: dict[str, int] = {
     "A": 1, "B": 2, "C": 3, "D": 4, "E": 5, "F": 6, "G": 7, "H": 8,
     "J": 1, "K": 2, "L": 3, "M": 4, "N": 5, "P": 7, "R": 9,
     "S": 2, "T": 3, "U": 4, "V": 5, "W": 6, "X": 7, "Y": 8, "Z": 9,
 }
-VIN_WEIGHTS: Tuple[int, ...] = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
+VIN_WEIGHTS: tuple[int, ...] = (8, 7, 6, 5, 4, 3, 2, 10, 0, 9, 8, 7, 6, 5, 4, 3, 2)
 
 
 # ---------------------------------------------------------------------------
@@ -279,7 +280,7 @@ def is_valid_iban(raw: str, strict: bool = True) -> bool:
         return True
 
     rearranged = cleaned[4:] + cleaned[:4]
-    numeric_parts: List[str] = []
+    numeric_parts: list[str] = []
     for ch in rearranged:
         if ch.isdigit():
             numeric_parts.append(ch)
@@ -299,8 +300,7 @@ def _has_known_card_prefix(digits: str) -> bool:
     if len(digits) == 15 and digits[:2] in ("34", "37"):  # Amex
         return True
     if len(digits) in (16, 19) and (
-        digits.startswith("6011")
-        or digits.startswith("65")
+        digits.startswith(("6011", "65"))
         or ("644" <= digits[:3] <= "649")
     ):  # Discover
         return True
@@ -310,11 +310,9 @@ def _has_known_card_prefix(digits: str) -> bool:
         return True
     if len(digits) in (16, 19) and ("3528" <= digits[:4] <= "3589"):  # JCB
         return True
-    if len(digits) in range(12, 20) and (
+    return len(digits) in range(12, 20) and (
         digits.startswith("50") or ("56" <= digits[:2] <= "69")
-    ):  # Maestro
-        return True
-    return False
+    )
 
 
 def is_valid_credit_card(raw: str, strict: bool = True) -> bool:
@@ -496,9 +494,9 @@ class SessionVault:
 
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
-    value_to_placeholder: Dict[Tuple[str, str], str] = field(default_factory=dict)
-    placeholder_to_value: Dict[str, str] = field(default_factory=dict)
-    entity_counters: Dict[str, int] = field(default_factory=dict)
+    value_to_placeholder: dict[tuple[str, str], str] = field(default_factory=dict)
+    placeholder_to_value: dict[str, str] = field(default_factory=dict)
+    entity_counters: dict[str, int] = field(default_factory=dict)
     stream_buffer: str = ""
 
     def get_or_create_placeholder(
@@ -518,7 +516,7 @@ class SessionVault:
 
         try:
             placeholder = template.format(entity=entity_type, index=next_idx)
-        except Exception:
+        except (KeyError, IndexError, ValueError, TypeError):
             placeholder = f"[{entity_type}_{next_idx}]"
 
         self.value_to_placeholder[normalized_key] = placeholder
@@ -584,8 +582,8 @@ class VaultStore:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._vaults: "OrderedDict[str, SessionVault]" = OrderedDict()
-        self._last_session_by_user: Dict[str, str] = {}
+        self._vaults: OrderedDict[str, SessionVault] = OrderedDict()
+        self._last_session_by_user: dict[str, str] = {}
 
     def _evict(self, ttl_seconds: int, max_sessions: int) -> None:
         now = time.time()
@@ -621,11 +619,11 @@ class VaultStore:
 
     def get(
         self,
-        session_key: Optional[str],
+        session_key: str | None,
         user_key: str,
         ttl_seconds: int,
         max_sessions: int,
-    ) -> Optional[SessionVault]:
+    ) -> SessionVault | None:
         with self._lock:
             self._evict(ttl_seconds, max_sessions)
             target_key = (
@@ -948,14 +946,14 @@ class Filter:
     # -----------------------------------------------------------------------
 
     @staticmethod
-    def _split_terms(raw: str) -> List[str]:
+    def _split_terms(raw: str) -> list[str]:
         if not raw:
             return []
         parts = re.split(r"[\n,;]+", raw)
         return [p.strip() for p in parts if p.strip()]
 
     @staticmethod
-    def _extract_user_valves(user: Optional[dict]) -> Optional["Filter.UserValves"]:
+    def _extract_user_valves(user: dict | None) -> Filter.UserValves | None:
         if not user or not isinstance(user, dict):
             return None
         raw_valves = user.get("valves")
@@ -966,7 +964,7 @@ class Filter:
         if isinstance(raw_valves, dict):
             try:
                 return Filter.UserValves(**raw_valves)
-            except Exception:
+            except (ValidationError, TypeError, ValueError):
                 return None
         # Duck-typed UserValves instance from Open WebUI runtime
         try:
@@ -978,11 +976,11 @@ class Filter:
                 ),
                 extra_denylist_terms=getattr(raw_valves, "extra_denylist_terms", ""),
             )
-        except Exception:
+        except (ValidationError, TypeError, ValueError, AttributeError):
             return None
 
     @staticmethod
-    def _get_user_key(user: Optional[dict]) -> str:
+    def _get_user_key(user: dict | None) -> str:
         if isinstance(user, dict):
             uid = user.get("id") or user.get("email") or user.get("name")
             if uid:
@@ -991,9 +989,9 @@ class Filter:
 
     @staticmethod
     def _get_session_key(
-        body: Optional[dict],
-        metadata: Optional[dict],
-        user: Optional[dict],
+        body: dict | None,
+        metadata: dict | None,
+        user: dict | None,
     ) -> str:
         user_key = Filter._get_user_key(user)
         chat_id = None
@@ -1010,26 +1008,25 @@ class Filter:
     def _should_process_model(self, model_id: str) -> bool:
         model_lower = (model_id or "").strip().lower()
         only_list = [m.lower() for m in self._split_terms(self.valves.only_models)]
-        if only_list:
-            if not any(
-                model_lower == rule or model_lower.startswith(rule)
-                for rule in only_list
-            ):
-                return False
+        if only_list and not any(
+            model_lower == rule or model_lower.startswith(rule)
+            for rule in only_list
+        ):
+            return False
 
         bypass_list = [m.lower() for m in self._split_terms(self.valves.bypass_models)]
-        if bypass_list:
-            if any(
+        return not (
+            bypass_list
+            and any(
                 model_lower == rule or model_lower.startswith(rule)
                 for rule in bypass_list
-            ):
-                return False
-        return True
+            )
+        )
 
     def _is_enabled_for_user(
         self,
-        user: Optional[dict],
-        user_valves: Optional["Filter.UserValves"],
+        user: dict | None,
+        user_valves: Filter.UserValves | None,
     ) -> bool:
         if not self.valves.enabled:
             return False
@@ -1044,7 +1041,7 @@ class Filter:
         return True
 
     def _should_restore_outlet(
-        self, user_valves: Optional["Filter.UserValves"]
+        self, user_valves: Filter.UserValves | None
     ) -> bool:
         if self.valves.mode != "pseudonymize":
             return False
@@ -1052,14 +1049,14 @@ class Filter:
             return bool(user_valves.restore_in_outlet)
         return bool(self.valves.restore_in_outlet)
 
-    def _should_show_status(self, user_valves: Optional["Filter.UserValves"]) -> bool:
+    def _should_show_status(self, user_valves: Filter.UserValves | None) -> bool:
         if not self.valves.show_status_notifications:
             return False
         if user_valves is not None:
             return bool(user_valves.show_status_notifications)
         return True
 
-    def _is_allowlisted(self, value: str, allowlist: Set[str]) -> bool:
+    def _is_allowlisted(self, value: str, allowlist: set[str]) -> bool:
         if not allowlist:
             return False
         val_lower = value.strip().lower()
@@ -1076,7 +1073,7 @@ class Filter:
                 return True
         return False
 
-    def _parse_custom_regex_rules(self) -> List[Tuple[str, re.Pattern[str]]]:
+    def _parse_custom_regex_rules(self) -> list[tuple[str, re.Pattern[str]]]:
         raw = (self.valves.custom_regex_rules_json or "").strip()
         if not raw or raw == "{}":
             return []
@@ -1088,7 +1085,7 @@ class Filter:
         if not isinstance(parsed, dict):
             return []
 
-        compiled: List[Tuple[str, re.Pattern[str]]] = []
+        compiled: list[tuple[str, re.Pattern[str]]] = []
         for label, pattern_str in parsed.items():
             if not isinstance(label, str) or not isinstance(pattern_str, str):
                 continue
@@ -1106,9 +1103,9 @@ class Filter:
     def _detect_regex_spans(
         self,
         text: str,
-        extra_denylist: List[str],
-    ) -> List[MatchSpan]:
-        spans: List[MatchSpan] = []
+        extra_denylist: list[str],
+    ) -> list[MatchSpan]:
+        spans: list[MatchSpan] = []
         strict = self.valves.strict_checksum_validation
 
         # Priority 1: Custom denylist terms (admin + user)
@@ -1292,7 +1289,7 @@ class Filter:
 
         return spans
 
-    def _call_presidio_sync(self, text: str) -> List[MatchSpan]:
+    def _call_presidio_sync(self, text: str) -> list[MatchSpan]:
         url = (self.valves.presidio_analyzer_url or "").strip()
         if not url:
             if not self.valves.presidio_fail_open:
@@ -1302,7 +1299,7 @@ class Filter:
             return []
 
         entities = [e.upper() for e in self._split_terms(self.valves.presidio_entities)]
-        payload: Dict[str, Any] = {
+        payload: dict[str, Any] = {
             "text": text,
             "language": self.valves.presidio_language or "de",
             "score_threshold": self.valves.presidio_score_threshold,
@@ -1330,7 +1327,7 @@ class Filter:
                 ) from exc
             return []
 
-        spans: List[MatchSpan] = []
+        spans: list[MatchSpan] = []
         if isinstance(results, list):
             for item in results:
                 if not isinstance(item, dict):
@@ -1358,7 +1355,7 @@ class Filter:
         return spans
 
     @staticmethod
-    def _resolve_overlaps(spans: List[MatchSpan]) -> List[MatchSpan]:
+    def _resolve_overlaps(spans: list[MatchSpan]) -> list[MatchSpan]:
         """Resolve overlapping spans deterministically (earlier start, longer span, higher priority)."""
         if not spans:
             return []
@@ -1366,7 +1363,7 @@ class Filter:
             spans,
             key=lambda s: (s.start, -(s.end - s.start), s.priority),
         )
-        resolved: List[MatchSpan] = []
+        resolved: list[MatchSpan] = []
         last_end = -1
         for span in ordered:
             if span.start >= last_end:
@@ -1378,13 +1375,13 @@ class Filter:
         self,
         text: str,
         vault: SessionVault,
-        allowlist: Set[str],
-        extra_denylist: List[str],
-    ) -> Tuple[str, Counter[str]]:
+        allowlist: set[str],
+        extra_denylist: list[str],
+    ) -> tuple[str, Counter[str]]:
         if not text:
             return text, Counter()
 
-        candidates: List[MatchSpan] = []
+        candidates: list[MatchSpan] = []
         if self.valves.engine in ("regex", "hybrid"):
             candidates.extend(self._detect_regex_spans(text, extra_denylist))
 
@@ -1394,7 +1391,7 @@ class Filter:
 
         # Exclude allowlisted values and existing active placeholders
         existing_placeholders = set(vault.placeholder_to_value.keys())
-        filtered: List[MatchSpan] = []
+        filtered: list[MatchSpan] = []
         for span in candidates:
             if span.value in existing_placeholders:
                 continue
@@ -1413,7 +1410,7 @@ class Filter:
         if self.valves.mode in ("audit_only", "block"):
             return text, counts
 
-        out_parts: List[str] = []
+        out_parts: list[str] = []
         cursor = 0
         for span in resolved:
             out_parts.append(text[cursor : span.start])
@@ -1428,7 +1425,7 @@ class Filter:
                     replacement = self.valves.redaction_mask.format(
                         entity=span.entity_type
                     )
-                except Exception:
+                except (KeyError, IndexError, ValueError, TypeError):
                     replacement = f"[REDACTED:{span.entity_type}]"
             out_parts.append(replacement)
             cursor = span.end
@@ -1437,7 +1434,7 @@ class Filter:
 
     async def _emit_status(
         self,
-        emitter: Optional[Callable[[dict], Awaitable[None]]],
+        emitter: Callable[[dict], Awaitable[None]] | None,
         description: str,
         done: bool = True,
     ) -> None:
@@ -1488,7 +1485,7 @@ class Filter:
             "Please remove personal data or switch to a local model."
         )
 
-    def _inject_system_hint(self, messages: List[dict]) -> None:
+    def _inject_system_hint(self, messages: list[dict]) -> None:
         hint = (self.valves.system_instruction_text or "").strip()
         if not hint:
             return
@@ -1499,7 +1496,7 @@ class Filter:
                 return
         messages.insert(0, {"role": "system", "content": hint})
 
-    def _select_message_indices(self, messages: List[dict]) -> List[int]:
+    def _select_message_indices(self, messages: list[dict]) -> list[int]:
         if not messages:
             return []
         if self.valves.scope == "last_user_message":
@@ -1518,9 +1515,9 @@ class Filter:
     async def inlet(
         self,
         body: dict,
-        __user__: Optional[dict] = None,
-        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
-        __metadata__: Optional[dict] = None,
+        __user__: dict | None = None,
+        __event_emitter__: Callable[[dict], Awaitable[None]] | None = None,
+        __metadata__: dict | None = None,
     ) -> dict:
         user_valves = self._extract_user_valves(__user__)
         if not self._is_enabled_for_user(__user__, user_valves):
@@ -1607,8 +1604,8 @@ class Filter:
     def stream(
         self,
         event: dict,
-        __user__: Optional[dict] = None,
-        __metadata__: Optional[dict] = None,
+        __user__: dict | None = None,
+        __metadata__: dict | None = None,
     ) -> dict:
         if not self.valves.enabled or not self.valves.restore_in_stream:
             return event
@@ -1664,9 +1661,9 @@ class Filter:
     async def outlet(
         self,
         body: dict,
-        __user__: Optional[dict] = None,
-        __event_emitter__: Optional[Callable[[dict], Awaitable[None]]] = None,
-        __metadata__: Optional[dict] = None,
+        __user__: dict | None = None,
+        __event_emitter__: Callable[[dict], Awaitable[None]] | None = None,
+        __metadata__: dict | None = None,
     ) -> dict:
         user_valves = self._extract_user_valves(__user__)
         if not self._is_enabled_for_user(__user__, user_valves):

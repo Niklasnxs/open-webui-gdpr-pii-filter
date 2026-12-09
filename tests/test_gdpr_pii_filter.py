@@ -14,7 +14,7 @@ import pytest
 FILTERS_DIR = Path(__file__).resolve().parent.parent / "filters"
 sys.path.insert(0, str(FILTERS_DIR))
 
-from gdpr_pii_filter import (  # noqa: E402
+from gdpr_pii_filter import (
     Filter,
     is_valid_austrian_svnr,
     is_valid_credit_card,
@@ -575,9 +575,11 @@ class TestPresidioAndVaultHygiene:
             "model": "gpt-4o",
             "messages": [{"role": "user", "content": "Hallo Welt"}],
         }
-        with patch("urllib.request.urlopen", side_effect=OSError("connection refused")):
-            with pytest.raises(RuntimeError):
-                run(f.inlet(body, __user__={"id": "u-p"}))
+        with (
+            patch("urllib.request.urlopen", side_effect=OSError("connection refused")),
+            pytest.raises(RuntimeError),
+        ):
+            run(f.inlet(body, __user__={"id": "u-p"}))
 
     def test_vault_lru_eviction_and_ttl(self):
         f = Filter()
