@@ -1,0 +1,24 @@
+[project]
+name = "open-webui-gdpr-pii-filter"
+version = "1.0.0"
+description = "Highly configurable GDPR/DSGVO PII anonymization and live de-anonymization filter for Open WebUI."
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+dependencies = [
+    "pydantic>=2.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-v"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"

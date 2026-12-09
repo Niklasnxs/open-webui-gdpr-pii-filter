@@ -1,0 +1,17 @@
+# Optional sidecar for 'hybrid' or 'presidio' mode (NER for PERSON, LOCATION, ORGANIZATION).
+# Add this service to your Open WebUI Docker network and set:
+#   engine = "hybrid"
+#   presidio_analyzer_url = "http://presidio-analyzer:3000/analyze"
+#   presidio_language = "de"
+
+services:
+  presidio-analyzer:
+    image: mcr.microsoft.com/presidio-analyzer:latest
+    container_name: presidio-analyzer
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      - DEFAULT_ANONYMIZATION_LANGUAGE=de
+    # Note: For German NER, build or mount a Presidio image with spaCy 'de_core_news_lg'
+    # enabled in presidio_analyzer/conf/default.yaml.
